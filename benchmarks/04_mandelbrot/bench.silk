@@ -1,0 +1,67 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+const SIZE: usize = 2048
+const OFFSET: u64 = 14695981039346656037u64
+const PRIME: u64 = 1099511628211
+
+fn main() -> i32 {
+  var storage = zeros<u8>(SIZE * SIZE / 8)
+  const image = storage.asMutSlice()
+  var inside: u64 = 0
+  const scale = 2.0 / @cast<f64>(SIZE)
+  for (var y: usize = 0; y < SIZE; y++) {
+    const ci = @cast<f64>(y) * scale - 1.0
+    var byte: u8 = 0
+    for (var x: usize = 0; x < SIZE; x++) {
+      const cr = @cast<f64>(x) * scale - 1.5
+      var zr: f64 = 0.0
+      var zi: f64 = 0.0
+      var iter = 0
+      while (iter < 256) {
+        const zr2 = zr * zr
+        const zi2 = zi * zi
+        if (zr2 + zi2 > 4.0) break
+        zi = 2.0 * zr * zi + ci
+        zr = zr2 - zi2 + cr
+        iter++
+      }
+      byte <<= 1
+      if (iter == 256) {
+        byte |= 1
+        inside++
+      }
+      if ((x & 7) == 7) {
+        image[y * (SIZE / 8) + (x >> 3)] = byte
+        byte = 0
+      }
+    }
+  }
+  var hash = OFFSET
+  for (var i: usize = 0; i < image.len; i++) {
+    hash = (hash ^ @cast<u64>(image[i])) * PRIME
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(inside)
+  _ = out.pushStr(":")
+  _ = out.pushU64(hash)
+  io.println(out.asStr())
+  return 0
+}

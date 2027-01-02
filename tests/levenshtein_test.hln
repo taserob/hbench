@@ -129,6 +129,10 @@ def test_strip_comments_all_languages() -> Void
   test.assert(str.contains(bld_out, "\"// keep\""), "blood preserves slash inside string")
   test.assert(!str.contains(bld_out, "drop"), "blood strips line comment")
 
+  silk_out = lev.strip_comments("const s = \"// keep\" /* drop1 */ // drop2\n", "silk")
+  test.assert(str.contains(silk_out, "\"// keep\""), "silk preserves // inside string")
+  test.assert(!str.contains(silk_out, "drop1") and !str.contains(silk_out, "drop2"), "silk strips comments")
+
   swt_out = lev.strip_comments("let s = \"// keep\" /* drop1 */ // drop2\n", "swt")
   test.assert(str.contains(swt_out, "\"// keep\""), "swt preserves // inside string")
   test.assert(!str.contains(swt_out, "drop1") and !str.contains(swt_out, "drop2"), "swt strips /* */ and // comments")

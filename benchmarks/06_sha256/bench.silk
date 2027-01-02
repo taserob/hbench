@@ -1,0 +1,43 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+import std.crypto.sha2 { Sha256 }
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+fn main() -> i32 {
+  const length: usize = 1048576
+  var storage = zeros<u8>(length)
+  const chunk = storage.asMutSlice()
+  for (var i: usize = 0; i < length; i++) {
+    chunk[i] = @cast<u8>(((i * 31 + 17) ^ (i >> 7)) & 255)
+  }
+  var state = Sha256.new()
+  for (var r = 0; r < 128; r++) {
+    state.update(chunk)
+  }
+  const digest = state.finish()
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  const hex = "0123456789abcdef"
+  for (var i = 0; i < 32; i++) {
+    const byte = digest.bytes[i]
+    _ = out.push(hex[byte >> 4])
+    _ = out.push(hex[byte & 15])
+  }
+  io.println(out.asStr())
+  return 0
+}

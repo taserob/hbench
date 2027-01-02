@@ -580,6 +580,14 @@ def get_lang_specs(cc: str) -> dict[str, dict]:
             "compile": lambda src, out: ["hvc", "build", str(src), "-o", str(out)],
             "run": lambda src, out: [str(out)],
         },
+        "silk": {
+            "label": "Silk (silk)",
+            "ext": "silk",
+            "tool": "silk",
+            "version_cmd": ["silk", "--version"],
+            "compile": lambda src, out: ["silk", "-O2", str(src), "-o", str(out)],
+            "run": lambda src, out: [str(out)],
+        },
         "swt": {
             "label": "Sweat (sweat)",
             "ext": "swt",
@@ -923,8 +931,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run hbench cross-language benchmark suite.")
     parser.add_argument(
         "--langs",
-        default="c,cpp,c3,zig,rs,d,v,go,cs,scala,h,hv,swt,blood,ocaml,rb,php,fire,koru,nim,ts,fs,hs,kt,swift,dart,ex,dew,mach,vx",
-        help="Comma-separated languages (c,cpp,c3,zig,rs,d,v,go,cs,scala,h,hv,swt,blood,ocaml,rb,php,fire,koru,nim,ts,fs,hs,kt,swift,dart,ex,dew,mach,vx)",
+        default="c,cpp,c3,zig,rs,d,v,go,cs,scala,h,hv,silk,swt,blood,ocaml,rb,php,fire,koru,nim,ts,fs,hs,kt,swift,dart,ex,dew,mach,vx",
+        help="Comma-separated languages (c,cpp,c3,zig,rs,d,v,go,cs,scala,h,hv,silk,swt,blood,ocaml,rb,php,fire,koru,nim,ts,fs,hs,kt,swift,dart,ex,dew,mach,vx)",
     )
     parser.add_argument("--cc", default="gcc", help="C compiler binary (default: gcc)")
     parser.add_argument(

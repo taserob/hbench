@@ -1,0 +1,200 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.panic
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+struct Parser<'a> {
+  buf: str<'a>,
+  pos: usize,
+  obj_count: u64,
+  str_bytes: u64,
+  int_sum: i64,
+  dec_sum: i64,
+  true_count: u64,
+}
+
+fn skip_ws(p: &mut Parser) {
+  while (p.pos < p.buf.len) {
+    const c: u8 = p.buf[p.pos]
+    if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+      p.pos++
+    } else {
+      break
+    }
+  }
+}
+
+fn parse_string(p: &mut Parser) {
+  p.pos++
+  while (p.pos < p.buf.len) {
+    const c: u8 = p.buf[p.pos]
+    p.pos++
+    if (c == '"') return
+    if (c == '\\' && p.pos < p.buf.len) {
+      p.pos++
+      p.str_bytes++
+    } else {
+      p.str_bytes++
+    }
+  }
+}
+
+fn parse_object(p: &mut Parser) {
+  p.obj_count++
+  p.pos++
+  skip_ws(p)
+  if (p.pos < p.buf.len && p.buf[p.pos] == '}') {
+    p.pos++
+    return
+  }
+  while (p.pos < p.buf.len) {
+    skip_ws(p)
+    parse_string(p)
+    skip_ws(p)
+    if (p.pos < p.buf.len && p.buf[p.pos] == ':') p.pos++
+    parse_value(p)
+    skip_ws(p)
+    if (p.pos < p.buf.len && p.buf[p.pos] == ',') {
+      p.pos++
+    } else if (p.pos < p.buf.len && p.buf[p.pos] == '}') {
+      p.pos++
+      return
+    } else {
+      return
+    }
+  }
+}
+
+fn parse_array(p: &mut Parser) {
+  p.pos++
+  skip_ws(p)
+  if (p.pos < p.buf.len && p.buf[p.pos] == ']') {
+    p.pos++
+    return
+  }
+  while (p.pos < p.buf.len) {
+    parse_value(p)
+    skip_ws(p)
+    if (p.pos < p.buf.len && p.buf[p.pos] == ',') {
+      p.pos++
+    } else if (p.pos < p.buf.len && p.buf[p.pos] == ']') {
+      p.pos++
+      return
+    } else {
+      return
+    }
+  }
+}
+
+fn parse_number(p: &mut Parser) {
+  var sign: i64 = 1
+  if (p.pos < p.buf.len && p.buf[p.pos] == '-') {
+    sign = -1
+    p.pos++
+  }
+  var iv: i64 = 0
+  while (p.pos < p.buf.len) {
+    const c: u8 = p.buf[p.pos]
+    if (c >= '0' && c <= '9') {
+      iv = iv * 10 + @cast<i64>(c - '0')
+      p.pos++
+    } else {
+      break
+    }
+  }
+  if (p.pos < p.buf.len && p.buf[p.pos] == '.') {
+    p.pos++
+    var frac: i64 = 0
+    var digits: i32 = 0
+    while (p.pos < p.buf.len) {
+      const c: u8 = p.buf[p.pos]
+      if (c >= '0' && c <= '9') {
+        if (digits < 2) {
+          frac = frac * 10 + @cast<i64>(c - '0')
+          digits++
+        }
+        p.pos++
+      } else {
+        break
+      }
+    }
+    while (digits < 2) {
+      frac *= 10
+      digits++
+    }
+    p.dec_sum += sign * (iv * 100 + frac)
+  } else {
+    p.int_sum += sign * iv
+  }
+}
+
+fn parse_value(p: &mut Parser) {
+  skip_ws(p)
+  if (p.pos >= p.buf.len) return
+  const c: u8 = p.buf[p.pos]
+  if (c == '{') {
+    parse_object(p)
+  } else if (c == '[') {
+    parse_array(p)
+  } else if (c == '"') {
+    parse_string(p)
+  } else if (c == 't') {
+    p.true_count++
+    p.pos += 4
+  } else if (c == 'f') {
+    p.pos += 5
+  } else if (c == 'n') {
+    p.pos += 4
+  } else {
+    parse_number(p)
+  }
+}
+
+fn main() -> i32 {
+  const sys = SystemAllocator.new()
+  var buf = must(ByteBuf.withCapacity(sys.allocRef(), 100000 * 128 + 64))
+  _ = buf.push('[')
+  for (var i: i64 = 0; i < 100000; i++) {
+    if (i > 0) { _ = buf.push(',') }
+    _ = buf.pushStr("{\"id\":")
+    _ = buf.pushI64(i)
+    _ = buf.pushStr((i % 3 != 0) ? ",\"active\":true,\"score\":" : ",\"active\":false,\"score\":")
+    _ = buf.pushI64((i * 17) % 1000)
+    _ = buf.push('.')
+    const frac = (i * 31) % 100
+    if (frac < 10) { _ = buf.push('0') }
+    _ = buf.pushI64(frac)
+    _ = buf.pushStr(((i & 1) == 0) ? ",\"tags\":[\"alpha\"," : ",\"tags\":[\"gamma\",")
+    _ = buf.pushStr(((i & 2) == 0) ? "\"beta\"],\"meta\":{\"x\":" : "\"delta\"],\"meta\":{\"x\":")
+    _ = buf.pushI64((i * 13) % 500)
+    _ = buf.pushStr(",\"y\":")
+    _ = buf.pushI64(-((i * 7) % 500))
+    _ = buf.pushStr("}}")
+  }
+  _ = buf.push(']')
+  var p = Parser {
+    .buf = buf.asStr(), .pos = 0, .obj_count = 0, .str_bytes = 0, .int_sum = 0, .dec_sum = 0, .true_count = 0,
+  }
+  parse_value(&mut p)
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(p.obj_count)
+  _ = out.pushStr(":")
+  _ = out.pushU64(p.str_bytes)
+  _ = out.pushStr(":")
+  _ = out.pushI64(p.int_sum)
+  _ = out.pushStr(":")
+  _ = out.pushI64(p.dec_sum)
+  _ = out.pushStr(":")
+  _ = out.pushU64(p.true_count)
+  io.println(out.asStr())
+  return 0
+}

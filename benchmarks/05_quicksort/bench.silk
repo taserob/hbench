@@ -1,0 +1,128 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+fn insertion_sort(a: &mut [u64], lo: usize, hi: usize) {
+  for (var i: usize = lo + 1; i <= hi; i++) {
+    const key: u64 = a[i]
+    var j: usize = i
+    while (j > lo && a[j - 1] > key) {
+      a[j] = a[j - 1]
+      j--
+    }
+    a[j] = key
+  }
+}
+
+fn quicksort(a: &mut [u64], n: usize) {
+  if (n <= 1) return
+  var stack_lo: [128]usize = {}
+  var stack_hi: [128]usize = {}
+  var sp: usize = 0
+  stack_lo[sp] = 0
+  stack_hi[sp] = n - 1
+  sp++
+  while (sp > 0) {
+    sp--
+    var lo: usize = stack_lo[sp]
+    var hi: usize = stack_hi[sp]
+    while (hi > lo) {
+      if (hi - lo <= 16) {
+        insertion_sort(a, lo, hi)
+        break
+      }
+      const mid: usize = lo + ((hi - lo) >> 1)
+      if (a[mid] < a[lo]) {
+        const t: u64 = a[lo]
+        a[lo] = a[mid]
+        a[mid] = t
+      }
+      if (a[hi] < a[lo]) {
+        const t: u64 = a[lo]
+        a[lo] = a[hi]
+        a[hi] = t
+      }
+      if (a[hi] < a[mid]) {
+        const t: u64 = a[mid]
+        a[mid] = a[hi]
+        a[hi] = t
+      }
+      const pivot: u64 = a[mid]
+      var i: usize = lo
+      var j: usize = hi
+      for (; ;) {
+        while (a[i] < pivot) i++
+        while (a[j] > pivot) j--
+        if (i >= j) break
+        const t: u64 = a[i]
+        a[i] = a[j]
+        a[j] = t
+        i++
+        j--
+      }
+      if (j - lo < hi - (j + 1)) {
+        if (j + 1 < hi) {
+          stack_lo[sp] = j + 1
+          stack_hi[sp] = hi
+          sp++
+        }
+        hi = j
+      } else {
+        if (lo < j) {
+          stack_lo[sp] = lo
+          stack_hi[sp] = j
+          sp++
+        }
+        lo = j + 1
+      }
+    }
+  }
+}
+
+fn main() -> i32 {
+  const n: usize = 2000000
+  var storage = zeros<u64>(n)
+  const a = storage.asMutSlice()
+  var s: u64 = 0x123456789ABCDEF0
+  for (var i: usize = 0; i < n; i++) {
+    s += 0x9E3779B97F4A7C15
+    var z: u64 = s
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+    a[i] = z ^ (z >> 31)
+  }
+  quicksort(a, n)
+  var ok: i32 = 1
+  for (var i: usize = 1; i < n; i++) {
+    if (a[i - 1] > a[i]) {
+      ok = 0
+      break
+    }
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(@cast<u64>(ok))
+  _ = out.pushStr(":")
+  _ = out.pushU64(a[0])
+  _ = out.pushStr(":")
+  _ = out.pushU64(a[n >> 1])
+  _ = out.pushStr(":")
+  _ = out.pushU64(a[n - 1])
+  io.println(out.asStr())
+  return 0
+}

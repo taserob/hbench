@@ -1,0 +1,116 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+struct Road { to: u32, cost: u64 }
+
+fn push(storage: &mut Vec<Road>, len: &mut usize, item: Road) {
+  if (*len == storage.len()) {
+    const size = *len == 0 ? 1024usize : *len
+    _ = must(storage.pushRepeated(Road { .to = 0, .cost = 0 }, size))
+  }
+  const heap = storage.asMutSlice()
+  var i = *len
+  *len += 1
+  while (i > 0) {
+    const parent = (i - 1) / 2
+    if (heap[parent].cost <= item.cost) break
+    heap[i] = heap[parent]
+    i = parent
+  }
+  heap[i] = item
+}
+
+fn pop(heap: &mut [Road], len: &mut usize) -> Road {
+  const result = heap[0]
+  *len -= 1
+  const tail = heap[*len]
+  var i: usize = 0
+  while (2 * i + 1 < *len) {
+    var child = 2 * i + 1
+    if (child + 1 < *len && heap[child + 1].cost < heap[child].cost) child++
+    if (heap[child].cost >= tail.cost) break
+    heap[i] = heap[child]
+    i = child
+  }
+  heap[i] = tail
+  return result
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+  *state += 0x9e3779b97f4a7c15u64
+  var z = *state
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+  return z ^ (z >> 31)
+}
+
+fn main() -> i32 {
+  const n: usize = 200000
+  const degree: usize = 6
+  var targets = zeros<u32>(n * degree)
+  var costs = zeros<u32>(n * degree)
+  var distances = zeros<u64>(n)
+  const to = targets.asMutSlice()
+  const wt = costs.asMutSlice()
+  const dist = distances.asMutSlice()
+  var rng: u64 = 0x123456789abcdef0
+  for (var i: usize = 0; i < n; i++) {
+    const base = i * degree
+    to[base] = @cast<u32>((i + 1) % n)
+    wt[base] = @cast<u32>(splitmix64(&mut rng) % 997 + 1)
+    for (var k: usize = 1; k < degree; k++) {
+      to[base + k] = @cast<u32>(splitmix64(&mut rng) % @cast<u64>(n))
+      wt[base + k] = @cast<u32>(splitmix64(&mut rng) % 997 + 1)
+    }
+  }
+  const sys = SystemAllocator.new()
+  var storage = Vec<Road>.new(sys.allocRef())
+  var checksum: u64 = 0
+  var maximum: u64 = 0
+  for (var src: u32 = 0; src < 3; src++) {
+    for (var i: usize = 0; i < n; i++) { dist[i] = 0x3fffffffffffffffu64 }
+    dist[src] = 0
+    var len: usize = 0
+    push(&mut storage, &mut len, Road { .to = src, .cost = 0 })
+    while (len > 0) {
+      const current = pop(storage.asMutSlice(), &mut len)
+      if (current.cost > dist[current.to]) continue
+      const base = @cast<usize>(current.to) * degree
+      for (var k: usize = 0; k < degree; k++) {
+        const v = to[base + k]
+        const nd = current.cost + @cast<u64>(wt[base + k])
+        if (nd < dist[v]) {
+          dist[v] = nd
+          push(&mut storage, &mut len, Road { .to = v, .cost = nd })
+        }
+      }
+    }
+    for (var i: usize = 0; i < n; i++) {
+      checksum += dist[i]
+      if (dist[i] > maximum) maximum = dist[i]
+    }
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(checksum)
+  _ = out.pushStr(" ")
+  _ = out.pushU64(maximum)
+  io.println(out.asStr())
+  return 0
+}

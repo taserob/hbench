@@ -1,0 +1,85 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+import std.thread { ThreadScope }
+import std.collections.slice
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+const N: usize = 1024
+
+struct Rows<'a> { a: &'a [f64], b: &'a [f64], c: &'a mut [f64], start: usize }
+
+fn worker(job: Rows) {
+  multiply(job.a, job.b, job.c, job.start)
+}
+
+fn launch(a: &[f64], b: &[f64], result: &mut Vec<f64>) {
+  var rest = result.asMutSlice()
+  const sys = SystemAllocator.new()
+  var threads = ThreadScope.new(sys.syncAllocRef())
+  for (var tid: usize = 0; tid < 16; tid++) {
+    const parts = slice.splitAt<f64>(rest, N * N / 16)
+    rest = parts.tail
+    const job = Rows { .a = a, .b = b, .c = parts.head, .start = tid * (N / 16) }
+    _ = must(threads.spawnWith<Rows>(job, worker))
+  }
+  threads.joinAll()
+}
+
+fn multiply(a: &[f64], b: &[f64], c: &mut [f64], start: usize) {
+  for (var i: usize = 0; i < c.len / N; i++) {
+    const row = c[i * N..(i + 1) * N]
+    for (var k: usize = 0; k < N; k++) {
+      const aik = a[(start + i) * N + k]
+      const bk = b[k * N..(k + 1) * N]
+      for (var j: usize = 0; j < N; j++) {
+        row[j] += aik * bk[j]
+      }
+    }
+  }
+}
+
+fn quantize(value: f64) -> i64 {
+  return @cast<i64>(value * 1000000.0 + (value < 0.0 ? -0.5 : 0.5))
+}
+
+fn main() -> i32 {
+  var left = zeros<f64>(N * N)
+  var right = zeros<f64>(N * N)
+  var result = zeros<f64>(N * N)
+  const a = left.asMutSlice()
+  const b = right.asMutSlice()
+  for (var i: usize = 0; i < N; i++) {
+    for (var j: usize = 0; j < N; j++) {
+      a[i * N + j] = (@cast<f64>((i * 131 + j * 17) % 1024) - 512.0) / 512.0
+      b[i * N + j] = (@cast<f64>((i * 37 + j * 97) % 1024) - 512.0) / 512.0
+    }
+  }
+  launch(a, b, &mut result)
+  const c = result.asSlice()
+  var trace: f64 = 0.0
+  var sample: f64 = 0.0
+  for (var i: usize = 0; i < N; i++) { trace += c[i * N + i] }
+  for (var i: usize = 0; i < c.len; i += 7) { sample += c[i] }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushI64(quantize(trace))
+  _ = out.pushStr(":")
+  _ = out.pushI64(quantize(sample))
+  io.println(out.asStr())
+  return 0
+}

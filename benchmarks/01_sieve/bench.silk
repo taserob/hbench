@@ -1,0 +1,42 @@
+// Port of hlangdev/hbench benchmarks/01_sieve/bench.c (BSD-3-Clause).
+import std.collections.bytes { ByteBuf }
+import std.io
+import std.mem.system { SystemAllocator }
+
+fn main() -> i32 {
+  const system = SystemAllocator.new()
+  const alloc = system.allocRef()
+  const limit: usize = 100000000
+  const maxK = (limit - 1) >> 1
+  var storage = match ByteBuf.zeroed(alloc, (maxK >> 3) + 1) {
+    .Ok(buf) => buf,
+    .Err(_) => { return 1 },
+  }
+  const bits = storage.asMutBytes()
+  for (var k: usize = 1; ; k++) {
+    const p = (k << 1) + 1
+    if (p * p > limit) { break }
+    if (((bits[k >> 3] >> (k & 7)) & 1) == 0) {
+      var j = (p * p - 1) >> 1
+      while (j <= maxK) {
+        bits[j >> 3] |= @cast<u8>(1u32 << (j & 7))
+        j += p
+      }
+    }
+  }
+  var count: u64 = 1
+  var xsum: u64 = 2
+  for (var k: usize = 1; k <= maxK; k++) {
+    if (((bits[k >> 3] >> (k & 7)) & 1) == 0) {
+      count++
+      xsum ^= @cast<u64>((k << 1) + 1)
+    }
+  }
+  var out = ByteBuf.new(alloc)
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(count)
+  _ = out.pushStr(":")
+  _ = out.pushU64(xsum)
+  io.println(out.asStr())
+  return 0
+}

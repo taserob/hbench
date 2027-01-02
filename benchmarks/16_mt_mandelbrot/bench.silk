@@ -1,0 +1,103 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+import std.thread { ThreadScope }
+import std.collections.slice
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+const SIZE: usize = 4096
+const OFFSET: u64 = 14695981039346656037u64
+const PRIME: u64 = 1099511628211
+
+struct Summary { inside: u64, iters: u64, hash: u64 }
+struct Rows<'a> { tid: usize, result: &'a mut Summary }
+
+fn worker(job: Rows) {
+  var hash: u64 = 0
+  var iters: u64 = 0
+  var storage = zeros<u8>(SIZE * SIZE / (8 * 16))
+  const image = storage.asMutSlice()
+  var inside: u64 = 0
+  const scale = 2.0 / @cast<f64>(SIZE)
+  for (var y: usize = job.tid; y < SIZE; y += 16) {
+    var rh = OFFSET ^ (@cast<u64>(y + 1) * 0x9E3779B97F4A7C15u64)
+    const ci = @cast<f64>(y) * scale - 1.0
+    var byte: u8 = 0
+    for (var x: usize = 0; x < SIZE; x++) {
+      const cr = @cast<f64>(x) * scale - 1.5
+      var zr: f64 = 0.0
+      var zi: f64 = 0.0
+      var iter = 0
+      while (iter < 256) {
+        const zr2 = zr * zr
+        const zi2 = zi * zi
+        if (zr2 + zi2 > 4.0) break
+        zi = 2.0 * zr * zi + ci
+        zr = zr2 - zi2 + cr
+        iter++
+      }
+      iters += @cast<u64>(iter)
+      byte <<= 1
+      if (iter == 256) {
+        byte |= 1
+        inside++
+      }
+      if ((x & 7) == 7) {
+        image[(y / 16) * (SIZE / 8) + (x >> 3)] = byte
+        rh = (rh ^ @cast<u64>(byte)) * PRIME
+        byte = 0
+      }
+    }
+    hash ^= rh
+  }
+  *job.result = Summary { .inside = inside, .iters = iters, .hash = hash }
+}
+
+fn launch(results: &mut [Summary]) {
+  var rest = results[..]
+  const sys = SystemAllocator.new()
+  var threads = ThreadScope.new(sys.syncAllocRef())
+  for (var tid: usize = 0; tid < 16; tid++) {
+    const parts = slice.splitAt<Summary>(rest, 1)
+    rest = parts.tail
+    const job = Rows { .tid = tid, .result = &mut parts.head[0] }
+    _ = must(threads.spawnWith<Rows>(job, worker))
+  }
+  threads.joinAll()
+}
+
+fn main() -> i32 {
+  var results: [16]Summary = {}
+  launch(results[..])
+  var inside: u64 = 0
+  var iters: u64 = 0
+  var hash: u64 = 0
+  for (var i = 0; i < 16; i++) {
+    inside += results[i].inside
+    iters += results[i].iters
+    hash ^= results[i].hash
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(inside)
+  _ = out.pushStr(":")
+  _ = out.pushU64(iters)
+  _ = out.pushStr(":")
+  _ = out.pushU64(hash)
+  io.println(out.asStr())
+  return 0
+}

@@ -1,0 +1,182 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+import std.thread { ThreadScope }
+import std.encoding.endian_le { readU32Le, writeU32Le }
+import std.collections.slice
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+const IV: [8]u32 = {
+  0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+  0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+}
+const MSG_PERM: [16]u8 = { 2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8 }
+const CHUNK_START: u32 = 1
+const CHUNK_END: u32 = 2
+const PARENT: u32 = 4
+const ROOT: u32 = 8
+
+inline fn rotr32(x: u32, n: u32) -> u32 {
+  return (x >> n) | (x << (32 - n))
+}
+
+inline fn g_fn(st: &mut [u32], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+  st[a] = st[a] + st[b] + mx
+  st[d] = rotr32(st[d] ^ st[a], 16)
+  st[c] = st[c] + st[d]
+  st[b] = rotr32(st[b] ^ st[c], 12)
+  st[a] = st[a] + st[b] + my
+  st[d] = rotr32(st[d] ^ st[a], 8)
+  st[c] = st[c] + st[d]
+  st[b] = rotr32(st[b] ^ st[c], 7)
+}
+
+fn compress(cv: &[u32], words: &[u32], counter: u64, flags: u32, out: &mut [u32]) {
+  var st: [16]u32 = {}
+  var m: [16]u32 = {}
+  for (var i = 0; i < 8; i++) st[i] = cv[i]
+  for (var i = 0; i < 4; i++) st[8 + i] = IV[i]
+  st[12] = @cast<u32>(counter)
+  st[13] = @cast<u32>(counter >> 32)
+  st[14] = 64
+  st[15] = flags
+  for (var i = 0; i < 16; i++) m[i] = words[i]
+  for (var r: usize = 0; r < 7; r++) {
+    g_fn(st[..], 0, 4, 8, 12, m[0], m[1])
+    g_fn(st[..], 1, 5, 9, 13, m[2], m[3])
+    g_fn(st[..], 2, 6, 10, 14, m[4], m[5])
+    g_fn(st[..], 3, 7, 11, 15, m[6], m[7])
+    g_fn(st[..], 0, 5, 10, 15, m[8], m[9])
+    g_fn(st[..], 1, 6, 11, 12, m[10], m[11])
+    g_fn(st[..], 2, 7, 8, 13, m[12], m[13])
+    g_fn(st[..], 3, 4, 9, 14, m[14], m[15])
+    if (r < 6) {
+      var tmp: [16]u32 = {}
+      for (var i: usize = 0; i < 16; i++) tmp[i] = m[MSG_PERM[i]]
+      for (var i: usize = 0; i < 16; i++) m[i] = tmp[i]
+    }
+  }
+  for (var i: usize = 0; i < 8; i++) {
+    out[i] = st[i] ^ st[i + 8]
+    out[i + 8] = st[i + 8] ^ cv[i]
+  }
+}
+
+fn chunk(input: &[u8], counter: u64) -> [8]u32 {
+  var cv = IV
+  var words: [16]u32 = {}
+  var out: [16]u32 = {}
+  for (var b: usize = 0; b < 16; b++) {
+    for (var i: usize = 0; i < 16; i++) {
+      words[i] = readU32Le(input, b * 64 + i * 4)
+    }
+    var flags: u32 = 0
+    if (b == 0) flags |= CHUNK_START
+    if (b == 15) flags |= CHUNK_END
+    compress(cv[..], words[..], counter, flags, out[..])
+    for (var i = 0; i < 8; i++) cv[i] = out[i]
+  }
+  return cv
+}
+
+fn hash(input: &[u8], base: u64, repeats: usize) -> [32]u8 {
+  var stack: [32][8]u32 = {}
+  var len: usize = 0
+  var counter: u64 = 0
+  const chunks = @cast<u64>(repeats * (input.len / 1024))
+  for (var r: usize = 0; r < repeats; r++) {
+    for (var off: usize = 0; off < input.len; off += 1024) {
+      var cv = chunk(input[off..off + 1024], base + counter)
+      counter++
+      var total = counter
+      while ((total & 1) == 0) {
+        len--
+        var words: [16]u32 = {}
+        var out: [16]u32 = {}
+        for (var i = 0; i < 8; i++) {
+          words[i] = stack[len][i]
+          words[i + 8] = cv[i]
+        }
+        var flags = PARENT
+        if (total == chunks && len == 0) flags |= ROOT
+        compress(IV[..], words[..], 0, flags, out[..])
+        for (var i = 0; i < 8; i++) cv[i] = out[i]
+        total >>= 1
+      }
+      stack[len] = cv
+      len++
+    }
+  }
+  var digest: [32]u8 = {}
+  for (var i: usize = 0; i < 8; i++) { writeU32Le(digest[..], i * 4, stack[0][i]) }
+  return digest
+}
+
+struct Job<'a> { tid: usize, input: &'a [u8], results: &'a mut [u8] }
+
+fn worker(job: Job) {
+  for (var taskId = job.tid; taskId < 64; taskId += 16) {
+    const bytes = hash(job.input, @cast<u64>(taskId) * 4096, 1)
+    const offset = (taskId / 16) * 32
+    for (var i: usize = 0; i < 32; i++) job.results[offset + i] = bytes[i]
+  }
+}
+
+fn launch(input: &[u8], results: &mut [u8]) {
+  var rest = results
+  const sys = SystemAllocator.new()
+  var threads = ThreadScope.new(sys.syncAllocRef())
+  for (var tid: usize = 0; tid < 16; tid++) {
+    const parts = slice.splitAt<u8>(rest, 4 * 32)
+    rest = parts.tail
+    const job = Job { .tid = tid, .input = input, .results = parts.head }
+    _ = must(threads.spawnWith<Job>(job, worker))
+  }
+  threads.joinAll()
+}
+
+fn main() -> i32 {
+  var storage = zeros<u8>(4194304)
+  const input = storage.asMutSlice()
+  for (var i: usize = 0; i < input.len; i++) {
+    input[i] = @cast<u8>(((i * 31 + 17) ^ (i >> 7)) & 255)
+  }
+  var results: [2048]u8 = {}
+  launch(input, results[..])
+  var digest: [32]u8 = {}
+  var fnv: u64 = 14695981039346656037u64
+  for (var taskId: usize = 0; taskId < 64; taskId++) {
+    const offset = (taskId % 16) * 128 + (taskId / 16) * 32
+    for (var k: usize = 0; k < 32; k++) {
+      const b = results[offset + k]
+      digest[k] ^= b
+      fnv = (fnv ^ @cast<u64>(b)) * 1099511628211u64
+    }
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  const hex = "0123456789abcdef"
+  for (var i = 0; i < 32; i++) {
+    const byte = digest[i]
+    _ = out.push(hex[byte >> 4])
+    _ = out.push(hex[byte & 15])
+  }
+  _ = out.pushStr(":")
+  _ = out.pushU64(fnv)
+  io.println(out.asStr())
+  return 0
+}

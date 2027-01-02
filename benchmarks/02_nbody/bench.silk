@@ -1,0 +1,104 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.math { sqrt }
+
+struct Vec3 { x: f64, y: f64, z: f64 }
+struct Body { pos: Vec3, vel: Vec3, mass: f64 }
+
+fn advance(bodies: &mut [Body], n: usize, dt: f64) {
+  for (var i: usize = 0; i < n; i++) {
+    var bi: Body = bodies[i]
+    for (var j: usize = i + 1; j < n; j++) {
+      var bj: Body = bodies[j]
+      const dx: f64 = bi.pos.x - bj.pos.x
+      const dy: f64 = bi.pos.y - bj.pos.y
+      const dz: f64 = bi.pos.z - bj.pos.z
+      const dist2: f64 = dx * dx + dy * dy + dz * dz
+      const dist: f64 = sqrt(dist2)
+      const mag: f64 = dt / (dist2 * dist)
+      const mj: f64 = bj.mass * mag
+      const mi: f64 = bi.mass * mag
+      bi.vel.x -= dx * mj
+      bi.vel.y -= dy * mj
+      bi.vel.z -= dz * mj
+      bj.vel.x += dx * mi
+      bj.vel.y += dy * mi
+      bj.vel.z += dz * mi
+      bodies[j] = bj
+    }
+    bodies[i] = bi
+  }
+  for (var i: usize = 0; i < n; i++) {
+    bodies[i].pos.x += bodies[i].vel.x * dt
+    bodies[i].pos.y += bodies[i].vel.y * dt
+    bodies[i].pos.z += bodies[i].vel.z * dt
+  }
+}
+
+fn energy(bodies: &[Body], n: usize) -> f64 {
+  var e: f64 = 0.0
+  for (var i: usize = 0; i < n; i++) {
+    const bi: Body = bodies[i]
+    e += 0.5 * bi.mass * (bi.vel.x * bi.vel.x + bi.vel.y * bi.vel.y + bi.vel.z * bi.vel.z)
+    for (var j: usize = i + 1; j < n; j++) {
+      const bj: Body = bodies[j]
+      const dx: f64 = bi.pos.x - bj.pos.x
+      const dy: f64 = bi.pos.y - bj.pos.y
+      const dz: f64 = bi.pos.z - bj.pos.z
+      e -= (bi.mass * bj.mass) / sqrt(dx * dx + dy * dy + dz * dz)
+    }
+  }
+  return e
+}
+
+fn main() -> i32 {
+  const pi: f64 = 3.141592653589793
+  const solar: f64 = 4.0 * pi * pi
+  const days: f64 = 365.24
+  var bs: [5]Body = {
+    { { 0.0, 0.0, 0.0 }, { 0.0, 0.0, 0.0 }, solar },
+    {
+      { 4.8414314424647209, -1.16032004402742839, -0.103622044471123109 },
+      { 0.00166007664274403694 * days, 0.00769901118419740425 * days, -0.0000690460016972063023 * days },
+      0.000954791938424326609 * solar
+    },
+    {
+      { 8.34336671824457987, 4.12479856412430479, -0.403523417114321381 },
+      { -0.00276742510726862411 * days, 0.00499852801234917238 * days, 0.0000230417297573763929 * days },
+      0.000285885980666130812 * solar
+    },
+    {
+      { 12.894369562139131, -15.1111514016986312, -0.223307578892655734 },
+      { 0.00296460137564761618 * days, 0.0023784717395948095 * days, -0.0000296589568540237556 * days },
+      0.0000436624404335156298 * solar
+    },
+    {
+      { 15.3796971148509165, -25.9193146099879641, 0.179258772950371181 },
+      { 0.00268067772490389322 * days, 0.00162824170038242295 * days, -0.000095159225451971587 * days },
+      0.0000515138902046611451 * solar
+    },
+  }
+  var px: f64 = 0.0
+  var py: f64 = 0.0
+  var pz: f64 = 0.0
+  for (var i: usize = 0; i < 5; i++) {
+    px += bs[i].vel.x * bs[i].mass
+    py += bs[i].vel.y * bs[i].mass
+    pz += bs[i].vel.z * bs[i].mass
+  }
+  bs[0].vel.x = -px / solar
+  bs[0].vel.y = -py / solar
+  bs[0].vel.z = -pz / solar
+  for (var step: usize = 0; step < 20000000; step++) {
+    advance(bs[..], 5, 0.01)
+  }
+  const e: f64 = energy(bs[..], 5)
+  const scaled: i64 = @cast<i64>(e * 1000000000.0 + (e < 0.0 ? -0.5 : 0.5))
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushI64(scaled)
+  io.println(out.asStr())
+  return 0
+}

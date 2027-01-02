@@ -38,6 +38,7 @@ def test_parse_langs_and_metadata() -> Void
   test.assert(str.ends_with(runner.lang_tool("vx", "gcc"), "vxc"), "vx tool resolves to vxc")
   test.assert_eq_str(runner.lang_tool("c3", "gcc"), "c3c", "c3 tool")
   test.assert_eq_str(runner.lang_tool("zig", "gcc"), "zig", "zig tool")
+  test.assert_eq_str(runner.lang_tool("silk", "gcc"), "silk", "silk tool")
   test.assert_eq_str(runner.lang_tool("swt", "gcc"), "sweat", "swt tool")
   test.assert_eq_str(runner.lang_tool("unknown", "gcc"), "", "unknown lang tool")
 
@@ -64,6 +65,7 @@ def test_parse_langs_and_metadata() -> Void
   test.assert_eq_str(runner.lang_ext("rb"), "rb", "rb extension")
   test.assert_eq_str(runner.lang_ext("php"), "php", "php extension")
   test.assert_eq_str(runner.lang_ext("zig"), "zig", "zig extension")
+  test.assert_eq_str(runner.lang_ext("silk"), "silk", "silk extension")
   test.assert_eq_str(runner.lang_ext("swt"), "swt", "swt extension")
   test.assert_eq_str(runner.lang_ext("rs"), "rs", "rs extension")
   test.assert_eq_str(runner.lang_label("c", "clang"), "C (clang)", "c label")
@@ -91,6 +93,7 @@ def test_parse_langs_and_metadata() -> Void
   test.assert_eq_str(runner.lang_label("ocaml", "gcc"), "OCaml (ocamlopt)", "ocaml label")
   test.assert_eq_str(runner.lang_label("rb", "gcc"), "Ruby (ruby)", "rb label")
   test.assert_eq_str(runner.lang_label("php", "gcc"), "PHP (php)", "php label")
+  test.assert_eq_str(runner.lang_label("silk", "gcc"), "Silk (silk)", "silk label")
   test.assert_eq_str(runner.lang_label("swt", "gcc"), "Sweat (sweat)", "swt label")
 end
 

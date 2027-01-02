@@ -198,3 +198,8 @@ with or endorsed by them.
     - Owner: Vx Project authors (`vx-lang/Vx`)
     - Source: https://github.com/vx-lang/Vx/blob/main/www/favicon.svg
     - License: Apache-2.0 WITH LLVM-exception.
+
+35. Silk (`site/public/logos/silk.svg`)
+    - Owner: Silk language authors (`silk-lang`, `silklang.org`)
+    - Source: https://github.com/silk-lang/docs/blob/main/public/brand/silk-favicon.svg
+    - License: No separate logo license stated. Official favicon used for nominative identification.

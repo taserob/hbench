@@ -1,0 +1,78 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.panic
+import std.mem.allocator as allocator { AllocRef }
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+struct Node { left: *Node, right: *Node }
+
+// Each node owns both children. The allocation and free use the same allocator.
+unsafe fn makeTree(a: AllocRef, depth: i32) -> *Node {
+  const node = must(allocator.allocRawArray<Node>(a, 1))
+  if (depth == 0) {
+    *node = Node { .left = nullptr, .right = nullptr }
+  } else {
+    *node = Node { .left = makeTree(a, depth - 1), .right = makeTree(a, depth - 1) }
+  }
+  return node
+}
+
+unsafe fn checkTree(node: *Node) -> u64 {
+  if ((*node).left == nullptr) return 1
+  return 1 + checkTree((*node).left) + checkTree((*node).right)
+}
+
+unsafe fn freeTree(a: AllocRef, node: *Node) {
+  if ((*node).left != nullptr) {
+    freeTree(a, (*node).left)
+    freeTree(a, (*node).right)
+  }
+  allocator.freeRawArray<Node>(a, node, 1)
+}
+
+fn temporary(a: AllocRef, depth: i32) -> u64 {
+  unsafe {
+    const tree = makeTree(a, depth)
+    const count = checkTree(tree)
+    freeTree(a, tree)
+    return count
+  }
+}
+
+fn round(a: AllocRef) -> u64 {
+  var total: u64 = 0
+  for (var depth = 4; depth <= 16; depth += 2) {
+    const iterations = (1 << (16 - depth + 4))
+    for (var i = 0; i < iterations; i++) {
+      total += temporary(a, depth)
+    }
+  }
+  return total
+}
+
+fn main() -> i32 {
+  const sys = SystemAllocator.new()
+  const a = sys.allocRef()
+  const stretch = temporary(a, 17)
+  const kept = unsafe { makeTree(a, 16) }
+  const total = round(a)
+  const finalCount = unsafe { checkTree(kept) }
+  unsafe { freeTree(a, kept) }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(stretch)
+  _ = out.pushStr(":")
+  _ = out.pushU64(total)
+  _ = out.pushStr(":")
+  _ = out.pushU64(finalCount)
+  io.println(out.asStr())
+  return 0
+}

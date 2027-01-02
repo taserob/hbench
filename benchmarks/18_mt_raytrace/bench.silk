@@ -1,0 +1,218 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.panic
+import std.thread { ThreadScope }
+import std.math { sqrt, floor }
+import std.collections.slice
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+struct Vec3 { x: f64, y: f64, z: f64 }
+struct Sphere { center: Vec3, radius: f64, color: Vec3, refl: f64 }
+
+fn vadd(a: Vec3, b: Vec3) -> Vec3 { return { a.x + b.x, a.y + b.y, a.z + b.z } }
+fn vsub(a: Vec3, b: Vec3) -> Vec3 { return { a.x - b.x, a.y - b.y, a.z - b.z } }
+fn vmul(a: Vec3, s: f64) -> Vec3 { return { a.x * s, a.y * s, a.z * s } }
+fn vdot(a: Vec3, b: Vec3) -> f64 { return a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn vnorm(a: Vec3) -> Vec3 {
+  const inv: f64 = 1.0 / sqrt(vdot(a, a))
+  return vmul(a, inv)
+}
+
+const SPHERES: [6]Sphere = {
+  { { 0.0, 0.0, -4.5 }, 1.0, { 0.90, 0.25, 0.20 }, 0.35 },
+  { { -2.1, -0.2, -5.2 }, 0.8, { 0.20, 0.85, 0.30 }, 0.25 },
+  { { 2.0, 0.1, -5.0 }, 0.9, { 0.20, 0.45, 0.95 }, 0.45 },
+  { { -0.8, 1.2, -6.2 }, 0.7, { 0.95, 0.85, 0.20 }, 0.30 },
+  { { 1.1, -0.4, -3.2 }, 0.45, { 0.85, 0.30, 0.90 }, 0.50 },
+  { { -1.2, -0.55, -3.4 }, 0.35, { 0.25, 0.90, 0.90 }, 0.40 },
+}
+
+fn intersect_scene(ro: Vec3, rd: Vec3, out_t: &mut f64, out_n: &mut Vec3, out_col: &mut Vec3, out_refl: &mut f64) -> i32 {
+  var best_t: f64 = 1e30
+  var hit: i32 = 0
+  for (var i: usize = 0; i < 6; i++) {
+    const oc: Vec3 = vsub(ro, SPHERES[i].center)
+    const b: f64 = vdot(oc, rd)
+    const c: f64 = vdot(oc, oc) - SPHERES[i].radius * SPHERES[i].radius
+    const disc: f64 = b * b - c
+    if (disc > 0.0) {
+      const s: f64 = sqrt(disc)
+      var t: f64 = -b - s
+      if (t < 1e-4) t = -b + s
+      if (t > 1e-4 && t < best_t) {
+        best_t = t
+        const p: Vec3 = vadd(ro, vmul(rd, t))
+        *out_n = vmul(vsub(p, SPHERES[i].center), 1.0 / SPHERES[i].radius)
+        *out_col = SPHERES[i].color
+        *out_refl = SPHERES[i].refl
+        hit = 1
+      }
+    }
+  }
+  if (rd.y < -1e-6 || rd.y > 1e-6) {
+    const t: f64 = (-1.0 - ro.y) / rd.y
+    if (t > 1e-4 && t < best_t) {
+      best_t = t
+      const p: Vec3 = vadd(ro, vmul(rd, t))
+      const cx: i32 = @cast<i32>(floor(p.x * 1.5))
+      const cz: i32 = @cast<i32>(floor(p.z * 1.5))
+      const chk: i32 = (cx + cz) & 1
+      *out_n = Vec3 { 0.0, 1.0, 0.0 }
+      *out_col = chk != 0 ? Vec3 { 0.85, 0.85, 0.85 } : Vec3 { 0.20, 0.22, 0.26 }
+      *out_refl = 0.20
+      hit = 1
+    }
+  }
+  *out_t = best_t
+  return hit
+}
+
+fn in_shadow(p: Vec3, ldir: Vec3, max_d: f64) -> i32 {
+  for (var i: usize = 0; i < 6; i++) {
+    const oc: Vec3 = vsub(p, SPHERES[i].center)
+    const b: f64 = vdot(oc, ldir)
+    const c: f64 = vdot(oc, oc) - SPHERES[i].radius * SPHERES[i].radius
+    const disc: f64 = b * b - c
+    if (disc > 0.0) {
+      const s: f64 = sqrt(disc)
+      const t: f64 = -b - s
+      if (t > 1e-4 && t < max_d) return 1
+    }
+  }
+  return 0
+}
+
+fn trace_ray(origin: Vec3, direction: Vec3) -> Vec3 {
+  var ro = origin
+  var rd = direction
+  const light_pos: Vec3 = { 4.0, 6.0, -1.0 }
+  var accum: Vec3 = { 0.0, 0.0, 0.0 }
+  var weight: f64 = 1.0
+  for (var bounce: usize = 0; bounce < 4; bounce++) {
+    var t: f64 = 0.0
+    var refl: f64 = 0.0
+    var n: Vec3 = { 0.0, 0.0, 0.0 }
+    var col: Vec3 = { 0.0, 0.0, 0.0 }
+    if (intersect_scene(ro, rd, &mut t, &mut n, &mut col, &mut refl) == 0) {
+      const sky: f64 = 0.5 * (rd.y + 1.0)
+      const bg: Vec3 = { 0.15 + 0.35 * sky, 0.25 + 0.45 * sky, 0.45 + 0.50 * sky }
+      accum = vadd(accum, vmul(bg, weight))
+      break
+    }
+    const p: Vec3 = vadd(ro, vmul(rd, t))
+    const to_l: Vec3 = vsub(light_pos, p)
+    const ldist: f64 = sqrt(vdot(to_l, to_l))
+    const ldir: Vec3 = vmul(to_l, 1.0 / ldist)
+    var diff: f64 = 0.0
+    var spec: f64 = 0.0
+    if (in_shadow(vadd(p, vmul(n, 1e-4)), ldir, ldist) == 0) {
+      const ndl: f64 = vdot(n, ldir)
+      if (ndl > 0.0) {
+        diff = ndl
+        const hvec: Vec3 = vnorm(vsub(ldir, rd))
+        const ndh: f64 = vdot(n, hvec)
+        if (ndh > 0.0) {
+          const p2: f64 = ndh * ndh
+          const p4: f64 = p2 * p2
+          const p8: f64 = p4 * p4
+          const p16: f64 = p8 * p8
+          spec = p16 * p16 * 0.6
+        }
+      }
+    }
+    const shade: f64 = 0.14 + 0.86 * diff
+    const local_c: Vec3 = {
+      col.x * shade + spec,
+      col.y * shade + spec,
+      col.z * shade + spec
+    }
+    accum = vadd(accum, vmul(local_c, weight * (1.0 - refl)))
+    weight *= refl
+    if (weight < 0.01) break
+    const rdn: f64 = vdot(rd, n)
+    rd = vnorm(vsub(rd, vmul(n, 2.0 * rdn)))
+    ro = vadd(p, vmul(n, 1e-4))
+  }
+  return accum
+}
+
+const WIDTH: usize = 1024
+const HEIGHT: usize = 1024
+const AA: usize = 4
+
+struct Job<'a> { tid: usize, rows: &'a mut [Vec3] }
+
+fn worker(job: Job) {
+  const cam: Vec3 = { 0.0, 0.35, 1.2 }
+  const inv_aa: f64 = 1.0 / @cast<f64>(AA * AA)
+  for (var y: usize = job.tid; y < HEIGHT; y += 16) {
+    var rr: f64 = 0.0
+    var rg: f64 = 0.0
+    var rb: f64 = 0.0
+    for (var x: usize = 0; x < WIDTH; x++) {
+      var pr: f64 = 0.0
+      var pg: f64 = 0.0
+      var pb: f64 = 0.0
+      for (var sy: usize = 0; sy < AA; sy++) {
+        const v: f64 = 1.0 - 2.0 * (@cast<f64>(y) + (@cast<f64>(sy) + 0.5) / @cast<f64>(AA)) / @cast<f64>(HEIGHT)
+        for (var sx: usize = 0; sx < AA; sx++) {
+          const u: f64 = 2.0 * (@cast<f64>(x) + (@cast<f64>(sx) + 0.5) / @cast<f64>(AA)) / @cast<f64>(WIDTH) - 1.0
+          const rd: Vec3 = vnorm(Vec3 { u, v, -1.6 })
+          const c: Vec3 = trace_ray(cam, rd)
+          pr += c.x > 1.0 ? 1.0 : (c.x < 0.0 ? 0.0 : c.x)
+          pg += c.y > 1.0 ? 1.0 : (c.y < 0.0 ? 0.0 : c.y)
+          pb += c.z > 1.0 ? 1.0 : (c.z < 0.0 ? 0.0 : c.z)
+        }
+      }
+      rr += pr * inv_aa
+      rg += pg * inv_aa
+      rb += pb * inv_aa
+    }
+    job.rows[y / 16] = Vec3 { rr, rg, rb }
+  }
+}
+
+fn launch(rows: &mut [Vec3]) {
+  var rest = rows
+  const sys = SystemAllocator.new()
+  var threads = ThreadScope.new(sys.syncAllocRef())
+  for (var tid: usize = 0; tid < 16; tid++) {
+    const parts = slice.splitAt<Vec3>(rest, HEIGHT / 16)
+    rest = parts.tail
+    const job = Job { .tid = tid, .rows = parts.head }
+    _ = must(threads.spawnWith<Job>(job, worker))
+  }
+  threads.joinAll()
+}
+
+fn main() -> i32 {
+  var rows: [HEIGHT]Vec3 = {}
+  launch(rows[..])
+  var sum_r: f64 = 0.0
+  var sum_g: f64 = 0.0
+  var sum_b: f64 = 0.0
+  for (var y: usize = 0; y < HEIGHT; y++) {
+    const rgb = rows[(y % 16) * (HEIGHT / 16) + y / 16]
+    sum_r += rgb.x
+    sum_g += rgb.y
+    sum_b += rgb.z
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(@cast<u64>(sum_r * 100.0 + 0.5))
+  _ = out.pushStr(":")
+  _ = out.pushU64(@cast<u64>(sum_g * 100.0 + 0.5))
+  _ = out.pushStr(":")
+  _ = out.pushU64(@cast<u64>(sum_b * 100.0 + 0.5))
+  io.println(out.asStr())
+  return 0
+}

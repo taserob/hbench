@@ -1,0 +1,155 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+
+enum Op : u8 { Char, Range, Any, Split, Jmp, Match }
+struct Inst { op: Op, c1: u8, c2: u8, pad: u8, x: u16, y: u16 }
+
+// .*(err|warn)[0-9]+:[a-z]+(dx|vk)[0-9a-f]+
+const PROG: [29]Inst = {
+  // 0..2: .*
+  { Op.Split, 0, 0, 0, 3, 1 },
+  { Op.Any, 0, 0, 0, 0, 0 },
+  { Op.Jmp, 0, 0, 0, 0, 0 },
+  // 3..12: (err|warn)
+  { Op.Split, 0, 0, 0, 4, 8 },
+  { Op.Char, 'e', 0, 0, 0, 0 },
+  { Op.Char, 'r', 0, 0, 0, 0 },
+  { Op.Char, 'r', 0, 0, 0, 0 },
+  { Op.Jmp, 0, 0, 0, 12, 0 },
+  { Op.Char, 'w', 0, 0, 0, 0 },
+  { Op.Char, 'a', 0, 0, 0, 0 },
+  { Op.Char, 'r', 0, 0, 0, 0 },
+  { Op.Char, 'n', 0, 0, 0, 0 },
+  // 12..13: [0-9]+
+  { Op.Range, '0', '9', 0, 0, 0 },
+  { Op.Split, 0, 0, 0, 12, 14 },
+  // 14: ':'
+  { Op.Char, ':', 0, 0, 0, 0 },
+  // 15..16: [a-z]+
+  { Op.Range, 'a', 'z', 0, 0, 0 },
+  { Op.Split, 0, 0, 0, 15, 17 },
+  // 17..22: (dx|vk)
+  { Op.Split, 0, 0, 0, 18, 21 },
+  { Op.Char, 'd', 0, 0, 0, 0 },
+  { Op.Char, 'x', 0, 0, 0, 0 },
+  { Op.Jmp, 0, 0, 0, 23, 0 },
+  { Op.Char, 'v', 0, 0, 0, 0 },
+  { Op.Char, 'k', 0, 0, 0, 0 },
+  // 23..26: ([0-9]|[a-f])+
+  { Op.Split, 0, 0, 0, 24, 26 },
+  { Op.Range, '0', '9', 0, 0, 0 },
+  { Op.Jmp, 0, 0, 0, 27, 0 },
+  { Op.Range, 'a', 'f', 0, 0, 0 },
+  { Op.Split, 0, 0, 0, 23, 28 },
+  // 28: MATCH
+  { Op.Match, 0, 0, 0, 0, 0 }
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+  *state += 0x9e3779b97f4a7c15u64
+  var z = *state
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u64
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebu64
+  return z ^ (z >> 31)
+}
+
+fn add(list: &mut [u16], len: &mut usize, visited: &mut [u32], gen: u32, pc: u16) {
+  var stack: [64]u16 = {}
+  var sp: usize = 1
+  stack[0] = pc
+  while (sp > 0) {
+    sp--
+    const state = stack[sp]
+    if (visited[state] == gen) continue
+    visited[state] = gen
+    const op = PROG[state].op
+    if (op == Op.Split || op == Op.Jmp) {
+      if (op == Op.Split) {
+        stack[sp] = PROG[state].y
+        sp++
+      }
+      stack[sp] = PROG[state].x
+      sp++
+    } else {
+      list[*len] = state
+      *len += 1
+    }
+  }
+}
+
+fn matches(line: &[u8], visited: &mut [u32], gen: &mut u32) -> bool {
+  var current: [29]u16 = {}
+  var next: [29]u16 = {}
+  var len: usize = 0
+  *gen += 1
+  add(current[..], &mut len, visited, *gen, 0)
+  for (var i: usize = 0; i < line.len; i++) {
+    const ch = line[i]
+    var count: usize = 0
+    *gen += 1
+    for (var k: usize = 0; k < len; k++) {
+      const state = current[k]
+      const inst = PROG[state]
+      if (inst.op == Op.Match) return true
+      const literal = inst.op == Op.Char && ch == inst.c1
+      const range = inst.op == Op.Range && ch >= inst.c1 && ch <= inst.c2
+      if (literal || range || inst.op == Op.Any) {
+        add(next[..], &mut count, visited, *gen, state + 1)
+      }
+    }
+    len = count
+    if (len == 0) return false
+    for (var k: usize = 0; k < len; k++) current[k] = next[k]
+  }
+  for (var k: usize = 0; k < len; k++) {
+    if (PROG[current[k]].op == Op.Match) return true
+  }
+  return false
+}
+
+fn put(line: &mut [u8], pos: usize, s: str) -> usize {
+  for (var i: usize = 0; i < s.len; i++) line[pos + i] = s[i]
+  return pos + s.len
+}
+
+fn main() -> i32 {
+  var line: [64]u8 = {}
+  var visited: [29]u32 = {}
+  var gen: u32 = 0
+  var rng: u64 = 0xCAFEBABE12345678u64
+  var count: u64 = 0
+  var checksum: u64 = 14695981039346656037u64
+  const hex = "0123456789abcdef"
+  for (var idx: u64 = 0; idx < 400000; idx++) {
+    const r0 = splitmix64(&mut rng)
+    const r1 = splitmix64(&mut rng)
+    for (var i: u64 = 0; i < 64; i++) {
+      line[i] = @cast<u8>(97 + ((r0 + i * 7 + idx) % 26))
+    }
+    var pos = @cast<usize>(r0 & 31)
+    const kind = (r0 >> 8) & 7
+    if (kind < 5) {
+      pos = put(line[..], pos, (kind & 1) == 0 ? "err" : "warn")
+      line[pos] = @cast<u8>(48 + r1 % 10)
+      line[pos + 1] = @cast<u8>(48 + (r1 >> 4) % 10)
+      line[pos + 2] = kind == 4 ? '_' : ':'
+      pos = put(line[..], pos + 3, "shd")
+      pos = put(line[..], pos, (r1 & 3) == 0 ? "dx" : ((r1 & 3) == 1 ? "vk" : "gl"))
+      line[pos] = hex[(r1 >> 8) & 15]
+      line[pos + 1] = hex[(r1 >> 12) & 15]
+    }
+    if (matches(line[..], visited[..], &mut gen)) {
+      count++
+      checksum = (checksum ^ idx) * 1099511628211u64
+    }
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(count)
+  _ = out.pushStr(":")
+  _ = out.pushU64(checksum)
+  io.println(out.asStr())
+  return 0
+}

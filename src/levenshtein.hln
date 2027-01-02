@@ -34,6 +34,7 @@ def get_languages() -> Array[LangInfo]
   out.push(LangInfo.new("go", "Go", "Go (go)", "go", "Go/V-like", 0x2DD4BF))
   out.push(LangInfo.new("cs", "C#", "C# (.NET)", "cs", "Managed C-like", 0xC084FC))
   out.push(LangInfo.new("h", "H", "H (hlc)", "hln", "Ruby-syntax AOT", 0xE62429))
+  out.push(LangInfo.new("silk", "Silk", "Silk (silk)", "silk", "Ownership / Native AOT", 0xDCA874))
   out.push(LangInfo.new("swt", "Sweat", "Sweat (sweat)", "swt", "Zero-libc Systems", 0xFACC15))
   out.push(LangInfo.new("hv", "HV", "HV (hvc)", "hlv", "Hardened H AOT", 0x00D4A1))
   out.push(LangInfo.new("blood", "Blood", "Blood (blood)", "blood", "Effects/Ownership AOT", 0xA31650))

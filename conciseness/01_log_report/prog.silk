@@ -1,0 +1,147 @@
+import std.io
+import std.panic
+import std.text
+import std.collections.bytes { ByteBuf }
+import std.collections.vec { Vec }
+import std.collections.slice
+import std.collections.slice_bytes { compareText }
+import std.mem.ops { Ordering }
+import std.mem.system { SystemAllocator }
+import std.schema.json_tokens { JsonBufWriter, bufWriteEscapedStr }
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("I/O or allocation failure") },
+  }
+}
+
+owned struct Service<'a> {
+  name: str<'a>,
+  errors: u64,
+  bytes: u64,
+  total: u64,
+  latencies: Vec<u64>,
+  p95: u64,
+}
+
+fn order(a: &Service, b: &Service) -> Ordering {
+  if (a.errors != b.errors) return slice.compare<u64>(&b.errors, &a.errors)
+  if (a.p95 != b.p95) return slice.compare<u64>(&b.p95, &a.p95)
+  return compareText(a.name, b.name)
+}
+
+fn number(out: &mut ByteBuf, key: str, value: u64) {
+  _ = must(out.pushStr(key))
+  _ = must(out.pushU64(value))
+}
+
+fn writeService(out: &mut ByteBuf, service: &Service) {
+  const times = service.latencies.asSlice()
+  _ = must(out.pushStr("{\"service\":"))
+  var writer = JsonBufWriter { .buf = out }
+  _ = must(bufWriteEscapedStr(&mut writer, service.name))
+  number(out, ",\"count\":", times.len)
+  number(out, ",\"errors\":", service.errors)
+  number(out, ",\"bytes\":", service.bytes)
+  number(out, ",\"min_ms\":", times[0])
+  number(out, ",\"avg_ms\":", service.total / @cast<u64>(times.len))
+  number(out, ",\"p95_ms\":", service.p95)
+  number(out, ",\"max_ms\":", times[times.len - 1])
+  _ = must(out.push('}'))
+}
+
+fn field<'a>(data: str<'a>, at: &mut usize, separator: u8) -> str<'a> {
+  const start = *at
+  while (*at < data.len && data[*at] != separator) { *at += 1 }
+  const end = *at
+  *at += 1
+  return data[start..end]
+}
+
+fn main() -> i32 {
+  const sys = SystemAllocator.new()
+  const alloc = sys.allocRef()
+  var input = io.stdin()
+  var buffer = ByteBuf.new(alloc)
+  _ = must(io.readAllReader(&mut input, &mut buffer))
+  const data = buffer.asStr()
+  var services = Vec<Service>.new(alloc)
+  var matched: u64 = 0
+  var filtered: u64 = 0
+  var malformed: u64 = 0
+  var header = false
+  var pos: usize = 0
+  while (pos < data.len) {
+    const line = text.trimAscii(field(data, &mut pos, '\n'))
+    if (line.len == 0 || line[0] == '#') continue
+    if (!header && text.eq(line, "ts,env,service,path,status,latency_ms,bytes")) {
+      header = true
+      continue
+    }
+    var fields: [7]str = {}
+    var at: usize = 0
+    var count: usize = 0
+    while (at < line.len && count < 7) {
+      const value = field(line, &mut at, ',')
+      if (value.len == 0) break
+      fields[count] = value
+      count++
+    }
+    if (count != 7 || at <= line.len) {
+      malformed++
+      continue
+    }
+    var values: [4]u64 = {}
+    const columns: [4]usize = { 0, 4, 5, 6 }
+    var valid = true
+    for (var i = 0; i < 4; i++) {
+      match text.parseU64(fields[columns[i]]) {
+        .Some(n) => { values[i] = n },
+        .None => { valid = false },
+      }
+    }
+    const status = values[1]
+    if (!valid || status < 100 || status > 599) {
+      malformed++
+      continue
+    }
+    if (!text.eq(fields[1], "prod") || text.eq(fields[3], "/health")) {
+      filtered++
+      continue
+    }
+    matched++
+    const name = fields[2]
+    var idx: usize = 0
+    while (idx < services.len() && !text.eq(services.asSlice()[idx].name, name)) idx++
+    if (idx == services.len()) {
+      _ = must(services.push(Service {
+        .name = name, .errors = 0, .bytes = 0, .total = 0, .latencies = Vec<u64>.new(alloc), .p95 = 0,
+      }))
+    }
+    const service = &mut services.asMutSlice()[idx]
+    if (status >= 500) service.errors++
+    service.total += values[2]
+    service.bytes += values[3]
+    _ = must(service.latencies.push(values[2]))
+  }
+  const rows = services.asMutSlice()
+  for (var i: usize = 0; i < rows.len; i++) {
+    const times = rows[i].latencies.asMutSlice()
+    slice.sort<u64>(times)
+    rows[i].p95 = times[(95 * times.len + 99) / 100 - 1]
+  }
+  slice.sortBy<Service>(rows, order)
+  var out = ByteBuf.new(alloc)
+  number(&mut out, "RESULT={\"matched\":", matched)
+  number(&mut out, ",\"filtered\":", filtered)
+  number(&mut out, ",\"malformed\":", malformed)
+  _ = must(out.pushStr(",\"services\":["))
+  for (var i: usize = 0; i < rows.len; i++) {
+    if (i > 0) { _ = must(out.push(',')) }
+    writeService(&mut out, &rows[i])
+  }
+  _ = must(out.pushStr("]}"))
+  io.println(out.asStr())
+  return 0
+}

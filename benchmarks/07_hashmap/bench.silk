@@ -1,0 +1,132 @@
+import std.io
+import std.collections.bytes { ByteBuf }
+import std.mem.system { SystemAllocator }
+import std.collections.vec { Vec }
+import std.panic
+
+fn must<T, E>(result: Result<T, E>) -> T {
+  return match result {
+    .Ok(value) => value,
+    .Err(_) => { panic.die("operation failed") },
+  }
+}
+
+fn zeros<T>(count: usize) -> Vec<T> {
+  const system = SystemAllocator.new()
+  return must(Vec<T>.zeroed(system.allocRef(), count))
+}
+
+fn mix(key: u64) -> u64 {
+  var x = key + 0x9E3779B97F4A7C15u64
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9u64
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBu64
+  return x ^ (x >> 31)
+}
+
+owned struct Table {
+  keys: Vec<u64>,
+  values: Vec<u64>,
+  states: Vec<u8>,
+  count: usize,
+  used: usize,
+}
+
+impl Table {
+  fn new(cap: usize) -> Self {
+    return {
+      .keys = zeros<u64>(cap), .values = zeros<u64>(cap), .states = zeros<u8>(cap),
+      .count = 0, .used = 0,
+    }
+  }
+
+  fn rehash(self: &mut Self, cap: usize) {
+    var next = Table.new(cap)
+    for (var i: usize = 0; i < self.states.len(); i++) {
+      if (self.states.asSlice()[i] == 1) {
+        next.put(self.keys.asSlice()[i], self.values.asSlice()[i])
+      }
+    }
+    *self = next
+  }
+
+  fn put(self: &mut Self, key: u64, value: u64) {
+    const cap = self.states.len()
+    if ((self.used + 1) * 10 >= cap * 7) {
+      self.rehash(self.count * 2 < cap ? cap : cap * 2)
+    }
+    const states = self.states.asMutSlice()
+    const keys = self.keys.asMutSlice()
+    const values = self.values.asMutSlice()
+    const mask = states.len - 1
+    var slot = @cast<usize>(mix(key)) & mask
+    var tomb = states.len
+    while (true) {
+      const state = states[slot]
+      if (state == 0) {
+        const target = tomb < states.len ? tomb : slot
+        if (tomb == states.len) self.used++
+        states[target] = 1
+        keys[target] = key
+        values[target] = value
+        self.count++
+        return
+      }
+      if (state == 1 && keys[slot] == key) {
+        values[slot] = value
+        return
+      }
+      if (state == 2 && tomb == states.len) tomb = slot
+      slot = (slot + 1) & mask
+    }
+  }
+
+  fn find(self: &Self, key: u64) -> Option<usize> {
+    const states = self.states.asSlice()
+    const keys = self.keys.asSlice()
+    const mask = states.len - 1
+    var i = @cast<usize>(mix(key)) & mask
+    while (states[i] != 0) {
+      if (states[i] == 1 && keys[i] == key) return .Some(i)
+      i = (i + 1) & mask
+    }
+    return .None
+  }
+
+  fn remove(self: &mut Self, key: u64) {
+    match self.find(key) {
+      .Some(i) => {
+        self.states.asMutSlice()[i] = 2
+        self.count--
+      },
+      .None => {},
+    }
+  }
+}
+
+fn main() -> i32 {
+  var table = Table.new(16)
+  for (var i: u64 = 0; i < 1500000; i++) { table.put(mix(i + 1), i * 3 + 7) }
+  for (var i: u64 = 0; i < 500000; i++) { table.remove(mix(i + 1)) }
+  for (var i: u64 = 1500000; i < 2000000; i++) { table.put(mix(i + 1), i * 3 + 7) }
+  var found: u64 = 0
+  var sum: u64 = 0
+  for (var i: u64 = 0; i < 2000000; i++) {
+    match table.find(mix(i + 1)) {
+      .Some(slot) => {
+        found++
+        sum += table.values.asSlice()[slot]
+      },
+      .None => {},
+    }
+  }
+  const system = SystemAllocator.new()
+  var out = ByteBuf.new(system.allocRef())
+  _ = out.pushStr("RESULT=")
+  _ = out.pushU64(table.count)
+  _ = out.pushStr(":")
+  _ = out.pushU64(found)
+  _ = out.pushStr(":")
+  _ = out.pushU64(sum)
+  io.println(out.asStr())
+  return 0
+}

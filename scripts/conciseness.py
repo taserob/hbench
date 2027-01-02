@@ -36,6 +36,7 @@ COMMENT_STYLE: dict[str, dict] = {
     "scala": {"line": ["//"], "block": [("/*", "*/")], "nested": True},
     "h":     {"line": ["#"],  "block": [], "nested": False},
     "hv":    {"line": ["#"],  "block": [], "nested": False},
+    "silk":  {"line": ["//"], "block": [("/*", "*/")], "nested": True},
     "swt":   {"line": ["//"], "block": [("/*", "*/")], "nested": True},
     "blood": {"line": ["//"], "block": [("/*", "*/")], "nested": True},
     "ocaml": {"line": [],     "block": [("(*", "*)")], "nested": True},
@@ -58,7 +59,7 @@ COMMENT_STYLE: dict[str, dict] = {
 
 DEFAULT_ORDER = [
     "c", "cpp", "c3", "zig", "rs", "d", "v", "go", "cs", "scala",
-    "h", "hv", "swt", "blood", "ocaml", "rb", "php", "fire", "koru",
+    "h", "hv", "silk", "swt", "blood", "ocaml", "rb", "php", "fire", "koru",
     "nim", "ts", "fs", "hs", "kt", "swift", "dart", "ex",
     "dew", "mach", "vx",
 ]

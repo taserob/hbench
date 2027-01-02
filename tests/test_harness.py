@@ -157,6 +157,15 @@ class TestHbenchHarness(unittest.TestCase):
         cmd = specs["vx"]["compile"](Path("bench.vx"), Path("out"))
         self.assertEqual(cmd[1:], ["-O3", "--action", "emit-exe", "bench.vx", "-o", "out"])
 
+    def test_silk_spec(self) -> None:
+        spec = bench_run.get_lang_specs("gcc")["silk"]
+        self.assertEqual(spec["ext"], "silk")
+        self.assertEqual(spec["label"], "Silk (silk)")
+        self.assertEqual(spec["version_cmd"], ["silk", "--version"])
+        src, out = Path("bench.silk"), Path("out")
+        self.assertEqual(spec["compile"](src, out), ["silk", "-O2", "bench.silk", "-o", "out"])
+        self.assertEqual(spec["run"](src, out), ["out"])
+
     def test_run_py_check_only_with_vx(self) -> None:
         vxc = bench_run.vx_toolchain()["vxc"]
         if not (shutil.which(vxc) or os.access(vxc, os.X_OK)):
